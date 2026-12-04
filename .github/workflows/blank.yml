@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -26,42 +27,62 @@ jobs:
           sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
           yes | sdkmanager --licenses
 
-      - name: Extract project ZIP
+      - name: Extract nested project ZIP files
         shell: bash
         run: |
-          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Tidak ada file ZIP proyek di root repository."
+          set -e
+          mkdir -p extracted_project
+
+          OUTER_ZIP="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
+          if [ -z "$OUTER_ZIP" ]; then
+            echo "ERROR: ZIP proyek tidak ditemukan di root repository."
             exit 1
           fi
 
-          echo "Mengekstrak: $ZIP_FILE"
-          mkdir -p extracted_project
-          unzip -oq "$ZIP_FILE" -d extracted_project
+          echo "Extract pertama: $OUTER_ZIP"
+          unzip -oq "$OUTER_ZIP" -d extracted_project
 
-          echo "Mencari Gradle Wrapper..."
+          # Extract ZIP bersarang, maksimum 5 tingkat.
+          for level in 1 2 3 4 5; do
+            FOUND=0
+            while IFS= read -r -d '' ARCHIVE; do
+              DEST="${ARCHIVE%.zip}_contents"
+              if [ ! -d "$DEST" ]; then
+                echo "Extract ZIP bersarang: $ARCHIVE"
+                mkdir -p "$DEST"
+                unzip -oq "$ARCHIVE" -d "$DEST"
+                FOUND=1
+              fi
+            done < <(find extracted_project -type f -iname '*.zip' -print0)
+
+            if [ "$FOUND" -eq 0 ]; then
+              break
+            fi
+          done
+
           GRADLEW="$(find extracted_project -type f -name gradlew -print -quit)"
           if [ -z "$GRADLEW" ]; then
-            echo "ERROR: gradlew tidak ditemukan di dalam ZIP."
-            find extracted_project -maxdepth 4 -type f | head -100
+            echo "ERROR: gradlew tidak ditemukan setelah semua ZIP diekstrak."
+            echo "Daftar file proyek:"
+            find extracted_project -maxdepth 6 -type f | head -150
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$GRADLEW")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Folder proyek: $PROJECT_DIR"
+          echo "Proyek Android ditemukan di: $PROJECT_DIR"
 
       - name: Build Debug APK
         shell: bash
         run: |
           cd "$PROJECT_DIR"
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: GeygoCard-debug-apk
-          path: extracted_project/**/app/build/outputs/apk/debug/*.apk
+          path: extracted_project/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           
